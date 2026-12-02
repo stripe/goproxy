@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1089,5 +1090,47 @@ func TestHttpsMitmURLRewrite(t *testing.T) {
 		if resp.StatusCode != http.StatusAccepted {
 			t.Errorf("Expected status: %d, got: %d", http.StatusAccepted, resp.StatusCode)
 		}
+	}
+}
+
+func TestMitmMutateRequestRetargetRejected(t *testing.T) {
+	var hits int32
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+	}))
+	defer backend.Close()
+
+	mitmConnect := &goproxy.ConnectAction{
+		Action:    goproxy.ConnectMitm,
+		TLSConfig: goproxy.TLSConfigFromCA(&goproxy.GoproxyCa),
+		MitmMutateRequest: func(req *http.Request, ctx *goproxy.ProxyCtx) {
+			req.URL.Host = "other.invalid:443" // in-place retarget
+		},
+	}
+	proxy := goproxy.NewProxyHttpServer()
+	proxy.OnRequest().HandleConnect(goproxy.FuncHttpsHandler(func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
+		return mitmConnect, host
+	}))
+	var filtered int32
+	proxy.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+		atomic.AddInt32(&filtered, 1)
+		return req, nil
+	})
+
+	client, l := oneShotProxy(proxy, t)
+	defer l.Close()
+
+	resp, err := client.Get(backend.URL + "/x")
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400", resp.StatusCode)
+		}
+	}
+	if n := atomic.LoadInt32(&hits); n != 0 {
+		t.Errorf("backend received %d requests, want 0", n)
+	}
+	if n := atomic.LoadInt32(&filtered); n != 0 {
+		t.Errorf("request filters ran %d times, want 0", n)
 	}
 }
