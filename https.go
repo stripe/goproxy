@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +49,6 @@ var (
 	MitmConnect                   = &ConnectAction{Action: ConnectMitm, TLSConfig: TLSConfigFromCA(&GoproxyCa)}
 	HTTPMitmConnect               = &ConnectAction{Action: ConnectHTTPMitm, TLSConfig: TLSConfigFromCA(&GoproxyCa)}
 	RejectConnect                 = &ConnectAction{Action: ConnectReject, TLSConfig: TLSConfigFromCA(&GoproxyCa)}
-	httpsRegexp                   = regexp.MustCompile(`^https:\/\/`)
 	PerRequestHTTPSProxyHeaderKey = "X-Upstream-Https-Proxy"
 	ServerIpHeaderKey             = "X-Server-Ip"
 )
@@ -302,14 +300,26 @@ func (proxy *ProxyHttpServer) handleHttps(w http.ResponseWriter, r *http.Request
 					return
 				}
 				req.RemoteAddr = r.RemoteAddr // since we're converting the request, need to carry over the original connecting IP as well
+				// Validate the target before any hook or filter runs.
+				outURL, err := mitmRequestURL(r.Host, req)
+				if err != nil {
+					ctx.Warnf("Rejecting MITM request: %v", err)
+					rejectMitmRequest(rawClientTls)
+					return
+				}
+				req.URL = outURL
 				if todo.MitmMutateRequest != nil {
+					// Copy first: the hook may mutate req.URL (same pointer as outURL).
+					wantScheme, wantHost := outURL.Scheme, outURL.Host
 					todo.MitmMutateRequest(req, ctx)
+					// The hook must not retarget the request.
+					if req.URL == nil || req.URL.Scheme != wantScheme || req.URL.Host != wantHost {
+						ctx.Warnf("Rejecting MITM request: hook changed the destination")
+						rejectMitmRequest(rawClientTls)
+						return
+					}
 				}
 				ctx.Logf("req %v", r.Host)
-
-				if !httpsRegexp.MatchString(req.URL.String()) {
-					req.URL, err = url.Parse("https://" + r.Host + req.URL.String())
-				}
 
 				// Bug fix which goproxy fails to provide request
 				// information URL in the context when does HTTPS MITM
@@ -401,6 +411,38 @@ func createCustomConnectResponse(ctx *ProxyCtx, resp *http.Response) ([]byte, er
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// mitmRequestURL builds the outbound https URL for a MITM'd request, or errors.
+func mitmRequestURL(connectHost string, req *http.Request) (*url.URL, error) {
+	authority, err := url.Parse("https://" + connectHost)
+	if err != nil || authority.Host != connectHost || authority.Hostname() == "" {
+		return nil, errors.New("invalid CONNECT target")
+	}
+	u := req.URL
+	if u == nil || u.Opaque != "" || u.User != nil {
+		return nil, errors.New("unsupported request target")
+	}
+	switch {
+	case u.Scheme == "" && u.Host == "" && strings.HasPrefix(u.Path, "/"):
+		return &url.URL{
+			Scheme:     "https",
+			Host:       connectHost,
+			Path:       u.Path,
+			RawPath:    u.RawPath,
+			RawQuery:   u.RawQuery,
+			ForceQuery: u.ForceQuery,
+		}, nil
+	case u.Scheme == "https" && u.Host != "":
+		out := *u
+		return &out, nil
+	}
+	return nil, errors.New("unsupported request target")
+}
+
+// rejectMitmRequest tells the MITM'd client its request was refused.
+func rejectMitmRequest(w io.Writer) {
+	io.WriteString(w, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 }
 
 func httpError(w io.WriteCloser, ctx *ProxyCtx, err error) {
