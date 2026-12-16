@@ -76,7 +76,7 @@ type ProxyHttpServer struct {
 	// goroutines after ServeHTTP returns. Do not use the ResponseWriter.
 	HTTPRequestCompleteHandler func(ctx *ProxyCtx, stats HTTPRequestStats)
 
-	// Proxy configuration. Set these through the constructor options.
+	// Proxy configuration.
 	HttpProxyAddr  *string
 	HttpsProxyAddr *string
 	NoProxy        *string
@@ -272,14 +272,14 @@ type ProxyHttpServerOptions interface {
 	apply(*options)
 }
 
-// WithHttpProxyAddr overrides HTTP_PROXY. Nil inherits it; an empty string clears it.
+// WithHttpProxyAddr overrides HTTP_PROXY. Nil inherits it, an empty string clears it.
 func WithHttpProxyAddr(httpProxyAddr *string) ProxyHttpServerOptions {
 	return fnOption(func(opts *options) {
 		opts.httpProxyAddr = httpProxyAddr
 	})
 }
 
-// WithHttpsProxyAddr overrides HTTPS_PROXY. Nil inherits it; an empty string clears it.
+// WithHttpsProxyAddr overrides HTTPS_PROXY. Nil inherits it, an empty string clears it.
 func WithHttpsProxyAddr(httpsProxyAddr *string) ProxyHttpServerOptions {
 	return fnOption(func(opts *options) {
 		opts.httpsProxyAddr = httpsProxyAddr

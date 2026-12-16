@@ -737,6 +737,7 @@ func (proxy *ProxyHttpServer) dialConnectRequest(ctx *ProxyCtx, req *http.Reques
 // httpsProxyAddr selects the upstream for CONNECT. Nil settings inherit HTTPS_PROXY and NO_PROXY.
 func httpsProxyAddr(reqURL *url.URL, httpsProxy, noProxy *string) (string, error) {
 	cfg := httpproxy.FromEnvironment()
+	// CONNECT uses the HTTPS proxy setting, so do not fall back to HTTP_PROXY.
 	cfg.HTTPProxy = ""
 	if httpsProxy != nil {
 		cfg.HTTPSProxy = *httpsProxy
@@ -745,7 +746,8 @@ func httpsProxyAddr(reqURL *url.URL, httpsProxy, noProxy *string) (string, error
 		cfg.NoProxy = *noProxy
 	}
 
-	// CONNECT URLs may lack a scheme. Use the HTTPS proxy setting.
+	// A CONNECT request URL may not have an https scheme. ProxyFunc uses
+	// the scheme to decide which proxy setting to use.
 	reqSchemeURL := *reqURL
 	reqSchemeURL.Scheme = "https"
 
