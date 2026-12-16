@@ -896,16 +896,25 @@ func TestCustomHttpProxyAddrs(t *testing.T) {
 		return resp
 	}
 	proxy.OnRequest().HandleConnect(goproxy.AlwaysMitm)
+	proxy.Tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, https.Listener.Addr().String())
+	}
 	proxy.OnResponse().DoFunc(doubleString)
 
 	_, l := oneShotProxy(proxy, t)
 	defer l.Close()
 
-	proxy2 := goproxy.NewProxyHttpServer(goproxy.WithHttpProxyAddr(l.URL), goproxy.WithHttpsProxyAddr(l.URL))
+	proxy2 := goproxy.NewProxyHttpServer(goproxy.WithHttpProxyAddr(&l.URL), goproxy.WithHttpsProxyAddr(&l.URL))
 
 	client, l2 := oneShotProxy(proxy2, t)
 	defer l2.Close()
-	if r := string(getOrFail(https.URL+"/bobo", client, t)); r != "bobo bobo" {
+	// Use a non-loopback hostname so httpproxy considers it eligible for proxying.
+	_, port, err := net.SplitHostPort(https.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetURL := "https://" + net.JoinHostPort("example.test", port) + "/bobo"
+	if r := string(getOrFail(targetURL, client, t)); r != "bobo bobo" {
 		t.Error("Expected bobo doubled twice, got", r)
 	}
 }

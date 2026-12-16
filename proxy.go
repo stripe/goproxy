@@ -76,9 +76,10 @@ type ProxyHttpServer struct {
 	// goroutines after ServeHTTP returns. Do not use the ResponseWriter.
 	HTTPRequestCompleteHandler func(ctx *ProxyCtx, stats HTTPRequestStats)
 
-	// HTTP and HTTPS proxy addresses
-	HttpProxyAddr  string
-	HttpsProxyAddr string
+	// Proxy configuration.
+	HttpProxyAddr  *string
+	HttpsProxyAddr *string
+	NoProxy        *string
 
 	// AddServerIpHeader will be used to add custom X-Server-IP header to CONNECT response before it
 	// is return to the client
@@ -258,8 +259,9 @@ func (proxy *ProxyHttpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 }
 
 type options struct {
-	httpProxyAddr     string
-	httpsProxyAddr    string
+	httpProxyAddr     *string
+	httpsProxyAddr    *string
+	noProxy           *string
 	addServerIpHeader bool
 }
 type fnOption func(*options)
@@ -270,15 +272,24 @@ type ProxyHttpServerOptions interface {
 	apply(*options)
 }
 
-func WithHttpProxyAddr(httpProxyAddr string) ProxyHttpServerOptions {
+// WithHttpProxyAddr overrides HTTP_PROXY. Nil inherits it, an empty string clears it.
+func WithHttpProxyAddr(httpProxyAddr *string) ProxyHttpServerOptions {
 	return fnOption(func(opts *options) {
 		opts.httpProxyAddr = httpProxyAddr
 	})
 }
 
-func WithHttpsProxyAddr(httpsProxyAddr string) ProxyHttpServerOptions {
+// WithHttpsProxyAddr overrides HTTPS_PROXY. Nil inherits it, an empty string clears it.
+func WithHttpsProxyAddr(httpsProxyAddr *string) ProxyHttpServerOptions {
 	return fnOption(func(opts *options) {
 		opts.httpsProxyAddr = httpsProxyAddr
+	})
+}
+
+// WithNoProxy overrides NO_PROXY for this server. An empty string clears it.
+func WithNoProxy(noProxy string) ProxyHttpServerOptions {
+	return fnOption(func(opts *options) {
+		opts.noProxy = &noProxy
 	})
 }
 
@@ -290,12 +301,9 @@ func WithAddServerIpHeader(addServerIpHeader bool) ProxyHttpServerOptions {
 
 // NewProxyHttpServer creates and returns a proxy server, logging to stderr by default
 func NewProxyHttpServer(opts ...ProxyHttpServerOptions) *ProxyHttpServer {
-	appliedOpts := &options{
-		httpProxyAddr:  "",
-		httpsProxyAddr: "",
-	}
+	var appliedOpts options
 	for _, opt := range opts {
-		opt.apply(appliedOpts)
+		opt.apply(&appliedOpts)
 	}
 
 	proxy := ProxyHttpServer{
@@ -308,26 +316,35 @@ func NewProxyHttpServer(opts ...ProxyHttpServerOptions) *ProxyHttpServer {
 		}),
 		Tr:                &http.Transport{TLSClientConfig: tlsClientSkipVerify, Proxy: http.ProxyFromEnvironment},
 		AddServerIpHeader: appliedOpts.addServerIpHeader,
+		HttpProxyAddr:     appliedOpts.httpProxyAddr,
+		HttpsProxyAddr:    appliedOpts.httpsProxyAddr,
+		NoProxy:           appliedOpts.noProxy,
 	}
 
 	// httpProxyCfg holds configuration for HTTP proxy settings. See FromEnvironment for details.
 	httpProxyCfg := httpproxy.FromEnvironment()
 
-	if appliedOpts.httpProxyAddr != "" {
-		proxy.HttpProxyAddr = appliedOpts.httpProxyAddr
-		httpProxyCfg.HTTPProxy = appliedOpts.httpProxyAddr
+	if proxy.HttpProxyAddr != nil {
+		httpProxyCfg.HTTPProxy = *proxy.HttpProxyAddr
+	}
+	if proxy.HttpsProxyAddr != nil {
+		httpProxyCfg.HTTPSProxy = *proxy.HttpsProxyAddr
+	}
+	if proxy.NoProxy != nil {
+		httpProxyCfg.NoProxy = *proxy.NoProxy
+	}
+	if proxy.HttpsProxyAddr == nil && proxy.NoProxy == nil {
+		proxy.ConnectDial = proxy.dialerFromEnv()
 	}
 
-	if appliedOpts.httpsProxyAddr != "" {
-		proxy.HttpsProxyAddr = appliedOpts.httpsProxyAddr
-		httpProxyCfg.HTTPSProxy = appliedOpts.httpsProxyAddr
-	}
-
-	proxy.ConnectDial = dialerFromProxy(&proxy)
-
-	if appliedOpts.httpProxyAddr != "" || appliedOpts.httpsProxyAddr != "" {
+	if proxy.HttpProxyAddr != nil || proxy.HttpsProxyAddr != nil || proxy.NoProxy != nil {
 		proxy.Tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			return httpProxyCfg.ProxyFunc()(req.URL)
+			cfg := *httpProxyCfg
+			if req.URL.Scheme == "https" && proxy.HttpsProxyAddr != nil {
+				// Older httpproxy versions fall back to HTTP_PROXY for HTTPS.
+				cfg.HTTPProxy = ""
+			}
+			return cfg.ProxyFunc()(req.URL)
 		}
 	}
 
