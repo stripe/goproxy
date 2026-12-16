@@ -20,6 +20,23 @@ and [in Firefox](http://www.wikihow.com/Enter-Proxy-Settings-in-Firefox).
 For example, the URL you should use as proxy when running `./bin/basic` is
 `localhost:8080`, as this is the default binding for the basic proxy.
 
+## Upstream proxy settings in the Stripe fork
+
+By default, the proxy reads `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` from the
+environment. To configure one proxy instance:
+
+- `WithHttpProxyAddr` and `WithHttpsProxyAddr` take a `*string`. Omit the
+  option or pass `nil` to inherit the corresponding environment value, pass
+  a pointer to a nonempty address to override it, or pass a pointer to an
+  empty string to clear it.
+- `WithNoProxy` takes a comma-separated bypass list. Omit the option to
+  inherit `NO_PROXY`, or pass an empty string to clear the list.
+
+When upgrading from the string-valued address options, change calls that
+passed `""` to omit the option or pass `nil`. Pass the address of a nonempty
+string to keep an explicit upstream. The corresponding fields on
+`ProxyHttpServer` also take pointers now.
+
 ## Mailing List
 
 New features would be discussed on the [mailing list](https://groups.google.com/forum/#!forum/goproxy-dev)
